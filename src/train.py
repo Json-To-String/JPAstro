@@ -1,8 +1,8 @@
 """Train a binary Perseus membership classifier with uv run src/train.py."""
 
 import argparse
-import csv
 import random
+from datetime import datetime
 from pathlib import Path
 
 import torch
@@ -11,26 +11,14 @@ from torch import nn
 from torch.utils.data import DataLoader, Dataset
 from torchvision import models, transforms
 
+from splits import grouped_folds
+
 ROOT = Path(__file__).resolve().parents[1]
 IMAGES = ROOT / "Images" / "PCC-and-SpecSearch"
 
 
 def split_catalog(seed):
-    groups = [[], []]
-    with (ROOT / "Sheets" / "trainObjects_filtered.csv").open(newline="") as catalog:
-        for row in csv.DictReader(catalog):
-            label = int(row["labels"])
-            groups[label].append((row["files"], label))
-
-    rng = random.Random(seed)
-    train, val = [], []
-    for group in groups:
-        rng.shuffle(group)
-        count = round(len(group) * 0.2)
-        val.extend(group[:count])
-        train.extend(group[count:])
-    rng.shuffle(val)
-    return train, val
+    return next(grouped_folds(ROOT / "Sheets/trainObjects_filtered.csv", seed))
 
 
 class Galaxies(Dataset):
@@ -86,11 +74,21 @@ def main():
     if min(args.epochs, args.batch_size, args.lr) <= 0:
         parser.error("epochs, batch size and learning rate must be positive")
 
+    train, val = split_catalog(args.seed)
+    if args.smoke:
+        fit(args, train, val)
+    else:
+        from torch.utils.tensorboard import SummaryWriter
+        run = args.output.stem + datetime.now().strftime("-%Y%m%d-%H%M%S")
+        with SummaryWriter(str(ROOT / "results/runs" / run)) as writer:
+            fit(args, train, val, writer)
+
+
+def fit(args, train, val, writer=None, fixed_epochs=False):
     torch.manual_seed(args.seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     if device == "cpu" and torch.backends.mps.is_available():
         device = "mps"
-    train, val = split_catalog(args.seed)
     if args.smoke:
         random.Random(args.seed).shuffle(train)
         train, val = train[:args.batch_size], val[:args.batch_size]
@@ -103,6 +101,7 @@ def main():
     model = models.resnet50(weights=weights)
     model.fc = nn.Linear(model.fc.in_features, 2)
     model.to(device)
+    torch.manual_seed(args.seed)  # Match augmentation and shuffle order across initializations.
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
     best = float("inf")
     for epoch in range(1, args.epochs + 1):
@@ -110,7 +109,11 @@ def main():
         val_loss, val_acc = run_epoch(model, val_loader, device)
         print(f"Epoch {epoch}/{args.epochs} | train loss {loss:.4f} acc {acc:.1%} | "
               f"validation loss {val_loss:.4f} acc {val_acc:.1%}", flush=True)
-        if not args.smoke and val_loss < best:
+        if writer:
+            for name, value in (("loss/train", loss), ("loss/validation", val_loss),
+                                ("accuracy/train", acc), ("accuracy/validation", val_acc)):
+                writer.add_scalar(name, value, epoch)
+        if not args.smoke and not fixed_epochs and val_loss < best:
             best = val_loss
             args.output.parent.mkdir(parents=True, exist_ok=True)
             torch.save({
@@ -119,9 +122,13 @@ def main():
                 "epoch": epoch,
                 "val_loss": best,
                 "seed": args.seed,
+                "pretrained": args.pretrained,
+                "lr": args.lr, "batch_size": args.batch_size,
                 "validation_files": [name for name, _ in val],
             }, args.output)
             print(f"Saved {args.output}", flush=True)
+
+    return model
 
 
 if __name__ == "__main__":
