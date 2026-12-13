@@ -1,6 +1,7 @@
 """Train a binary Perseus membership classifier with uv run src/train.py."""
 
 import argparse
+import json
 import random
 from datetime import datetime
 from pathlib import Path
@@ -69,7 +70,7 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--pretrained", action="store_true", help="Fine-tune ImageNet weights (downloads once)")
     parser.add_argument("--smoke", action="store_true", help="Run one batch per split without saving")
-    parser.add_argument("--output", type=Path, default=ROOT / "Models" / "perseus_best.pt")
+    parser.add_argument("--output", type=Path, help="Also export the best checkpoint to a new file")
     args = parser.parse_args()
     if min(args.epochs, args.batch_size, args.lr) <= 0:
         parser.error("epochs, batch size and learning rate must be positive")
@@ -79,9 +80,23 @@ def main():
         fit(args, train, val)
     else:
         from torch.utils.tensorboard import SummaryWriter
-        run = args.output.stem + datetime.now().strftime("-%Y%m%d-%H%M%S")
-        with SummaryWriter(str(ROOT / "results/runs" / run)) as writer:
+        export = args.output
+        if export and export.exists():
+            parser.error(f"{export} already exists. Choose a new path or omit --output.")
+        init = "imagenet" if args.pretrained else "random"
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        run = ROOT / "results/runs" / f"{stamp}-{init}-lr{args.lr}-bs{args.batch_size}"
+        run.mkdir(parents=True)
+        print(f"Run directory {run}", flush=True)
+        args.output = run / "best.pt"
+        with SummaryWriter(str(run)) as writer:
             fit(args, train, val, writer)
+        if export:
+            import shutil
+            export.parent.mkdir(parents=True, exist_ok=True)
+            with args.output.open("rb") as source, export.open("xb") as dest:
+                shutil.copyfileobj(source, dest)
+            print(f"Exported {export}")
 
 
 def fit(args, train, val, writer=None, fixed_epochs=False):
@@ -126,6 +141,10 @@ def fit(args, train, val, writer=None, fixed_epochs=False):
                 "lr": args.lr, "batch_size": args.batch_size,
                 "validation_files": [name for name, _ in val],
             }, args.output)
+            summary = dict(pretrained=args.pretrained, seed=args.seed, lr=args.lr,
+                           batch_size=args.batch_size, epochs=args.epochs,
+                           best_epoch=epoch, val_loss=best, val_accuracy=val_acc)
+            args.output.with_name("best.json").write_text(json.dumps(summary, indent=2) + "\n")
             print(f"Saved {args.output}", flush=True)
 
     return model
