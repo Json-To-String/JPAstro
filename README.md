@@ -1,4 +1,78 @@
-# Current working summary of project:
+# Perseus membership classification
+
+## Usage
+
+Run these commands from the repository root.
+
+| Task | Command |
+| --- | --- |
+| Generate the classification report | `uv run src/plot_results.py` |
+| Compare random and ImageNet initialization across five folds | `uv run src/cross_validate.py --epochs 10` |
+| Launch TensorBoard | `uv run tensorboard --logdir results` |
+
+The report uses `Models/perseus_best.pt` and all 335 independent spectroscopic
+cutouts. It writes `results/report/report.pdf`. Cross-validation saves each
+run in a timestamped directory under `results/cv/`.
+
+## PyTorch workflow
+
+```bash
+uv sync
+uv run src/train.py --smoke --batch-size 2
+uv run src/train.py --pretrained --epochs 10 --output Models/grouped.pt
+uv run src/validate.py --checkpoint Models/grouped.pt
+uv run src/get_image_cutout.py
+uv run src/plot_results.py --checkpoint Models/grouped.pt --output results/grouped
+```
+
+Training uses RGB cutouts from `Images/PCC-and-SpecSearch` and the 458 rows in
+`Sheets/trainObjects_filtered.csv`. The first of five stratified folds supplies
+validation. Sky positions linked within one arcsecond stay together, including
+transitive matches. The split retains all rows, so repeated observations can
+still carry extra weight within a fold. Seed 42 is the default. The trainer
+saves the lowest validation loss and writes TensorBoard events under
+`results/runs`. Omit `--pretrained` to start from random weights. The default
+checkpoint path is `Models/perseus_best.pt`. Use a separate output path to
+preserve an existing checkpoint.
+
+The downloader resumes valid DR16 cutouts in `Images/TestImgsCleaned_5-9-24`.
+Use `--dry-run --limit 1` to preview the first URL. Standalone independent
+scoring is available through `uv run src/evaluate_independent.py`.
+
+### Reading the report
+
+- The report exports validation and independent predictions alongside PDF and PNG figures.
+  Use `--reuse` with the same output directory to redraw from matching CSVs without inference.
+- The default membership rule is probability above 0.5. The alternate rule includes
+  probabilities at or above the F1-maximizing validation threshold. Validation rows
+  within one arcsecond of training are excluded from threshold selection, including
+  when using an older checkpoint. The independent test set never selects the cutoff.
+- The independent label is 1 for spectroscopic redshift strictly between 0.01 and
+  0.033. The comparison uses archived TensorFlow predictions from
+  `Sheets/IndependentTestSet_Cleaned.csv` matched by object ID. It reports all spectra
+  and the subset with zero spectroscopy warnings. The archived predictions have no
+  probability scores. Confusion matrix percentages use the true class as denominator.
+- `bins.csv` holds quintile boundaries and counts. Tick labels show median and
+  actual members over total objects. Small denominators make rates unstable.
+  `errors.csv` and the contact sheets use the default PyTorch cutoff.
+  The precision–recall plot reports average precision (AP).
+
+### Comparing initializations
+
+```bash
+uv run src/cross_validate.py --epochs 10 --output results/cv/experiment1
+uv run src/plot_results.py --checkpoint Models/grouped.pt --output results/grouped --reuse --cv results/cv/experiment1/metrics.csv
+uv run tensorboard --logdir results
+uv run python -m unittest discover -s tests
+```
+
+Choose a new directory for each experiment. Each initialization trains on the same
+five grouped splits with a fixed epoch budget. Each held-out prediction comes from
+the final epoch. Per-fold CSVs, TensorBoard logs and `metrics.csv` are stored together.
+Use the training folds for model selection and reserve independent scoring for the
+chosen model. A one-epoch run measures early learning only.
+
+## Original TensorFlow project summary
 (Writeup/Masters Project Report will be included in the repo soon)
 (Presentation will be added as well)
 
