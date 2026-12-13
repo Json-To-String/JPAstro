@@ -181,3 +181,9 @@ Images/test/
 Images/waittest/
 Images/SDSS400/
 Images/SDSS400/
+
+# Regenerable PyTorch artifacts and SDSS test cutouts
+/results/
+/Models/*.pt
+/Images/TestImgsCleaned_5-9-24/
+/independent_predictions.csv
